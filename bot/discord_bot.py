@@ -60,7 +60,33 @@ class Config:
         return self.config.getboolean(section, key, fallback=fallback)
 
     def getint(self, section: str, key: str, fallback=0):
-        return self.config.getint(section, key, fallback=fallback)
+        raw = self.config.get(section, key, fallback=None)
+        if raw is None or str(raw).strip() == '':
+            return fallback
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            logging.warning(
+                "Config [%s] %s is not a valid integer; using fallback %r",
+                section, key, fallback,
+            )
+            return fallback
+
+    def get_int_list(self, section: str, key: str) -> list:
+        raw = self.config.get(section, key, fallback='') or ''
+        values = []
+        for item in str(raw).split(','):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                values.append(int(item))
+            except ValueError:
+                logging.warning(
+                    "Config [%s] %s contains a non-integer entry; ignoring it",
+                    section, key,
+                )
+        return values
 
     def getlist(self, section: str, key: str, fallback=None):
         value = self.config.get(section, key, fallback='')
@@ -232,6 +258,33 @@ class GeoIPLookup:
             self.reader.close()
 
 
+def member_is_admin(member, admin_role_id=None, admin_user_ids=(), guild_id=None) -> bool:
+    """Fail-closed admin check (pure function, unit-tested).
+
+    Denies DMs / non-members (no guild, permissions, or roles), members
+    of any guild other than ``guild_id`` when one is configured, and
+    everyone who is not a guild administrator, a holder of
+    ``admin_role_id``, or listed in ``admin_user_ids``. An unset
+    ``admin_role_id`` never means "any user".
+    """
+    if member is None:
+        return False
+    guild = getattr(member, 'guild', None)
+    permissions = getattr(member, 'guild_permissions', None)
+    roles = getattr(member, 'roles', None)
+    if guild is None or permissions is None or roles is None:
+        return False
+    if guild_id and getattr(guild, 'id', None) != guild_id:
+        return False
+    if getattr(member, 'id', None) in set(admin_user_ids or ()):
+        return True
+    if getattr(permissions, 'administrator', False):
+        return True
+    if admin_role_id:
+        return any(getattr(role, 'id', None) == admin_role_id for role in roles)
+    return False
+
+
 class Fail2BanBot(commands.Bot):
     """Discord bot for Fail2Ban management."""
 
@@ -250,7 +303,8 @@ class Fail2BanBot(commands.Bot):
         self.geoip = GeoIPLookup() if config.getboolean('notifications', 'include_geoip', True) else None
         self.notification_channel_id = config.getint('discord', 'channel_id')
         self.admin_role_id = config.getint('discord', 'admin_role_id', 0) or None
-        self.guild_id = config.getint('discord', 'guild_id')
+        self.admin_user_ids = set(config.get_int_list('discord', 'admin_user_ids'))
+        self.guild_id = config.getint('discord', 'guild_id', 0) or None
 
         # AbuseIPDB client
         abuseipdb_key = config.get('abuseipdb', 'api_key', '')
@@ -279,7 +333,12 @@ class Fail2BanBot(commands.Bot):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
         else:
-            await self.tree.sync()
+            # Fail closed: never publish admin-capable commands globally.
+            # Set guild_id in the config so commands sync to that guild only.
+            logging.error(
+                "guild_id is not configured; refusing to sync slash commands "
+                "globally. Set [discord] guild_id in the config."
+            )
 
         # Start background tasks
         self.attack_monitor.start()
@@ -448,13 +507,14 @@ class Fail2BanBot(commands.Bot):
             fields=alert_data['fields']
         )
 
-    def is_admin(self, member: discord.Member) -> bool:
-        """Check if a member has admin permissions for the bot."""
-        if member.guild_permissions.administrator:
-            return True
-        if self.admin_role_id:
-            return any(role.id == self.admin_role_id for role in member.roles)
-        return True  # If no admin role set, allow all users
+    def is_admin(self, member) -> bool:
+        """Check if a member has admin permissions for the bot (fail closed)."""
+        return member_is_admin(
+            member,
+            admin_role_id=self.admin_role_id,
+            admin_user_ids=getattr(self, 'admin_user_ids', set()),
+            guild_id=self.guild_id,
+        )
 
     @tasks.loop(seconds=30)
     async def attack_monitor(self):
