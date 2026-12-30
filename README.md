@@ -85,6 +85,10 @@ The full bot allows two-way communication - notifications AND remote command exe
    bot_token = YOUR_BOT_TOKEN
    channel_id = YOUR_CHANNEL_ID
    guild_id = YOUR_GUILD_ID
+   # Optional: role/user allowlist for admin commands. If unset, only
+   # guild administrators may run them (fail closed, never any user).
+   # admin_role_id =
+   # admin_user_ids =
    ```
 
 ### Option 2: Webhook Only
@@ -284,7 +288,12 @@ enabled = true
 bot_token = YOUR_BOT_TOKEN_HERE
 webhook_url = YOUR_WEBHOOK_URL_HERE
 channel_id = YOUR_CHANNEL_ID_HERE
+# Optional. Fail closed: empty = only guild administrators (and
+# admin_user_ids) may run admin commands. Never means "any user".
 admin_role_id =
+# Optional comma-separated user IDs allowed to run admin commands.
+admin_user_ids =
+# Required: commands sync to this guild only, never globally.
 guild_id = YOUR_GUILD_ID_HERE
 
 [fail2ban]
